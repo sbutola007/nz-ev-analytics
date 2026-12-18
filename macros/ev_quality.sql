@@ -160,8 +160,10 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
     affected := sqlrowcount;
     if (affected<>1) then raise mismatch; end if;
     insert into AUDIT.REJECTED_RECORDS
-     (run_id,file_name,file_key,file_row_number,object_id,observed_year,observed_power,reason)
-     select '{{ rid }}',c.file_name,r.actual_key,r.file_row_number,r.object_id,r.observed_year,r.observed_power,r.reason
+     (run_id,file_name,file_key,file_row_number,object_id,observed_year,observed_power,reason,
+      source_name,rejected_at,resolution_status,error_category,error_code,error_description)
+     select '{{ rid }}',c.file_name,r.actual_key,r.file_row_number,r.object_id,r.observed_year,r.observed_power,r.reason,
+            '{{ src }}',current_timestamp(),'OPEN','DATA_QUALITY',r.reason,'Failed validation: ' || r.reason
      from LANDING.EV16_ROWS r cross join LANDING.EV16_RESULT c where r.reason is not null and not r.csv_bad;
     insert into AUDIT.FILE_QUALITY_AUDIT
      (run_id,checked_at,file_name,file_key,expected_rows,observed_rows,distinct_ids,valid_rows,rejected_rows,

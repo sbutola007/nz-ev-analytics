@@ -117,10 +117,11 @@
    {% set quarantine %}
     insert into {{ ev_csv_relation(db,"REJECTED_RECORDS",trial) }}
      (run_id,file_name,file_key,file_row_number,object_id,reason,error_category,error_code,
-      error_description,expected_columns,observed_columns)
+      error_description,expected_columns,observed_columns,source_name,rejected_at,resolution_status)
     select 'CSV-{{ aid }}','{{ file }}',k,rn,object_id,'CSV_COLUMN_ALIGNMENT','CSV_PARSING',issue,
      iff(issue='ESCAPED_DELIMITER','Unquoted delimiter escaped after field '||positions,
-         'Source width differs from contract')||'. Literal fields='||literal_width::varchar,{{ width }},observed_width
+         'Source width differs from contract')||'. Literal fields='||literal_width::varchar,{{ width }},observed_width,
+     '{{ src }}',current_timestamp(),'OPEN'
     from {{ mapped }} where issue is not null
    {% endset %}
    {% do run_query(quarantine) %}
@@ -189,6 +190,8 @@
  and a.csv_check:rejects::int=4 and a.csv_check:expected_columns::int=40
  and r.file_key=a.csv_check:key::varchar and r.file_name='{{ file }}'
  and r.error_category='CSV_PARSING' and r.error_code='ESCAPED_DELIMITER'
+ and r.source_name='VEHICLES' and r.rejected_at is not null and r.resolution_status='OPEN'
+ and r.resolved_at is null and r.resolved_run_id is null
  and r.expected_columns=40 and r.observed_columns=39
  and r.error_description like 'Unquoted delimiter escaped after field 8.%'
  {% endset %}
@@ -198,6 +201,6 @@
  {% if result|list != [1,4,4,4] %}
   {{ exceptions.raise_compiler_error('Expected [1,4,4,4] for attempts, rejects, matches, unique rows. Got ' ~ result|list) }}
  {% endif %}
- {{ log('CSV audit test PASS | 549665 rows | 4 ESCAPED_DELIMITER | 4 IDs matched | temporary audit tables only',info=true) }}
+ {{ log('CSV audit test PASS | 549665 rows | 4 ESCAPED_DELIMITER | 4 IDs matched | 4 OPEN with timestamps | temporary audit tables only',info=true) }}
 {% endif %}
 {% endmacro %}
