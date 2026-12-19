@@ -1,0 +1,22 @@
+version: 2
+sources:
+  - name: ev_history_landing
+    database: "{{ target.database }}"
+    schema: LANDING
+    tables:
+      - name: raw_vehicles
+        identifier: RAW_VEHICLES
+      - name: raw_charging_stations
+        identifier: RAW_CHARGING_STATIONS
+  - name: ev_history_audit
+    database: "{{ target.database }}"
+    schema: AUDIT
+    tables:
+      - name: ingestion_audit
+      - name: file_quality_audit
+      - name: rejected_records
+  - name: ev_history_config
+    database: "{{ target.database }}"
+    schema: CONFIG
+    tables:
+      - name: file_manifest

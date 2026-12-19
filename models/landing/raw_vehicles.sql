@@ -1,9 +1,7 @@
-{% set stamp = var('vehicles_stamp', '') | string %}
-{% if stamp and not modules.re.fullmatch('[0-9]{8}(_[0-9]{6})?', stamp) %}
-  {{ exceptions.raise_compiler_error('Invalid vehicles_stamp') }}
-{% endif %}
-{% set delivery = ('vehicles_' ~ stamp ~ '.csv') if stamp else '' %}
-{{ config(feed='VEHICLES', feed_format='EV_CSV', delivery_file=delivery) }}
+{{ config(
+    feed='VEHICLES',
+    feed_format='EV_CSV'
+) }}
 
 copy into {{ this }} (
   "OBJECTID", "ALTERNATIVE_MOTIVE_POWER", "BASIC_COLOUR",
@@ -36,5 +34,5 @@ from (
 files = ('__EV_FILE__')
 file_format = (format_name = '{{ target.database }}.LANDING.EV_CSV')
 on_error = 'ABORT_STATEMENT'
-force = false
+force = true
 purge = false
