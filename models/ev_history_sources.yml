@@ -1,22 +1,48 @@
 version: 2
+
 sources:
+
   - name: ev_history_landing
+    description: Raw source deliveries retained in the LANDING layer.
     database: "{{ target.database }}"
     schema: LANDING
+
     tables:
       - name: raw_vehicles
         identifier: RAW_VEHICLES
+        description: Raw vehicle CSV records across source deliveries.
+
       - name: raw_charging_stations
         identifier: RAW_CHARGING_STATIONS
+        description: Raw charging station JSON records.
+
+      - name: raw_territorial_authority
+        identifier: RAW_TERRITORIAL_AUTHORITY
+        description: Raw annual territorial authority boundary records.
+
   - name: ev_history_audit
+    description: Operational ingestion and data quality audit tables.
     database: "{{ target.database }}"
     schema: AUDIT
+
     tables:
       - name: ingestion_audit
+        description: Tracks ingestion attempts, statuses and record counts.
+
       - name: file_quality_audit
+        description: Tracks file-level quality validation and approval.
+
       - name: rejected_records
+        description: Stores rejected records and associated failure reasons.
+
   - name: ev_history_config
+    description: Metadata supporting the reusable ingestion framework.
     database: "{{ target.database }}"
     schema: CONFIG
+
     tables:
       - name: file_manifest
+        description: Registered source file versions and expected record counts.
+
+      - name: ingestion_config
+        description: Source-specific ingestion settings and rejection policies.

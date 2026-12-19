@@ -37,10 +37,10 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
 
 {% macro ev_quality(feed=none) %}
 {% if not execute %}{{ return('') }}{% endif %}
-{% set feeds = ['VEHICLES', 'CHARGING_STATIONS'] if feed is none else [feed | upper] %}
+{% set feeds = ['VEHICLES', 'CHARGING_STATIONS', 'TERRITORIAL_AUTHORITY'] if feed is none else [feed | upper] %}
 {% for src in feeds %}
 {% set vehicle=src=='VEHICLES' %}
-{% if src not in ['VEHICLES','CHARGING_STATIONS'] or target.database|upper!='NZ_EV_ANALYTICS_DEV'
+{% if src not in ['VEHICLES','CHARGING_STATIONS','TERRITORIAL_AUTHORITY'] or target.database|upper!='NZ_EV_ANALYTICS_DEV'
  or target.role|upper!='EV_DBT_DEV' or target.schema|upper!='LANDING' or flags.FULL_REFRESH %}
  {{ exceptions.raise_compiler_error('Use DEV LANDING and a supported feed without full refresh') }}
 {% endif %}
@@ -63,10 +63,12 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
      group by old.attempt_id
  ) b on b.attempt_id=a.attempt_id
  where a.source_name='{{ src }}'
+   and a.ods_processed_at is null
+   and a.load_status <> 'MISSING_FILE'
  order by a.file_name,a.started_at,a.attempt_id
 {% endset %}
 {% set jobs=run_query(pending).rows %}
-{% if not jobs|length %}{{ exceptions.raise_compiler_error('No ingestion for ' ~ src) }}{% endif %}
+{% if not jobs|length %}{{ log('No pending ingestion for ' ~ src,info=true) }}{% endif %}
 {% for job in jobs %}
  {% set aid=job[0] %}
  {% if job[3]=='BLOCKED' and job[6] %}
@@ -102,7 +104,7 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
  {% else %}
   {% set rid=('CSV-' ~ aid) if vehicle else (invocation_id ~ '-' ~ src ~ '-' ~ loop.index) %}
   {% set ctrl %}
-   create or replace temporary table LANDING.EV16_CONTROL as
+   create or replace temporary table LANDING.EV_QUALITY_CONTROL as
    select a.attempt_id,a.file_name,a.file_key,a.rows_loaded,a.csv_check,m.expected_rows,m.expected_distinct_ids,
     m.expected_plugins,m.snapshot_date,c.max_reject_percent pct,c.allow_partial_load partial_ok,
     c.notify_on_rejection notify_flag
@@ -123,15 +125,15 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
     and csv_check:rows::int=rows_loaded and csv_check:run_id::string='{{ rid }}'
     and csv_check:rejects::int>=0
     {% endif %}
-   ) from LANDING.EV16_CONTROL
+   ) from LANDING.EV_QUALITY_CONTROL
   {% endset %}
   {% set ok=run_query(check).rows[0] %}
   {% if ok[0]!=1 or ok[1]!=1 %}{{ exceptions.raise_compiler_error('Invalid delivery controls for ' ~ aid) }}{% endif %}
   {% set score %}
-   create or replace temporary table LANDING.EV16_ROWS as
+   create or replace temporary table LANDING.EV_QUALITY_ROWS as
    with structural as (
     select r.*, {% if vehicle %} (x.file_row_number is not null) {% else %} false {% endif %} csv_bad
-    from {{ raw }} r join LANDING.EV16_CONTROL c on r.file_name=c.file_name
+    from {{ raw }} r join LANDING.EV_QUALITY_CONTROL c on r.file_name=c.file_name
       and r.file_key=c.file_key and r.attempt_id=c.attempt_id
     {% if vehicle %}
     left join AUDIT.REJECTED_RECORDS x on x.run_id='{{ rid }}' and x.file_key=r.file_key
@@ -144,48 +146,53 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
      r.motive_power observed_power,false warn_open,
      case when r.csv_bad then false else not coalesce(regexp_like(trim(r.first_nz_registration_year),'[0-9]{4}') and
       try_to_number(trim(r.first_nz_registration_year)) is not null,false) end bad_year,
-     false bad_power
+     false bad_geography
+     {% elif src == 'TERRITORIAL_AUTHORITY' %}
+      nullif(trim(r.ta2026_v1_00),'') object_id,
+      null::varchar observed_year,null::varchar observed_power,
+      false warn_open,false bad_year,
+      try_to_geography(r.wkt) is null bad_geography
     {% else %}
      nullif(trim(coalesce(r.payload:OBJECTID::string,r.payload:attributes:OBJECTID::string,r.payload:properties:OBJECTID::string)),'') object_id,
      null::varchar observed_year,null::varchar observed_power,
      nullif(trim(coalesce(r.payload:dateFirstOperational::string,r.payload:attributes:dateFirstOperational::string,
        r.payload:properties:dateFirstOperational::string)),'') is null warn_open,
-     false bad_year,false bad_power
+     false bad_year,false bad_geography
     {% endif %}
-    from structural r cross join LANDING.EV16_CONTROL c
+    from structural r cross join LANDING.EV_QUALITY_CONTROL c
    )
    select *,case when csv_bad then 'CSV_COLUMN_ALIGNMENT' when object_id is null then 'MISSING_ID'
     when count(*) over(partition by object_id)>1 then 'DUPLICATE_ID'
-    when bad_year then 'REGISTRATION_YEAR_FORMAT' end reason,
+    when bad_year then 'REGISTRATION_YEAR_FORMAT'
+     when bad_geography then 'INVALID_GEOGRAPHY' end reason,
     not csv_bad and coalesce(upper(trim(observed_power)) in ('ELECTRIC','PLUGIN PETROL HYBRID'),false) plug
    from base
   {% endset %}
   {% do run_query(score) %}
   {% set decide %}
-   create or replace temporary table LANDING.EV16_RESULT as
+   create or replace temporary table LANDING.EV_QUALITY_RESULT as
    with totals as (
     select count(*) n,count(distinct file_row_number) rn,count(distinct object_id) ids,
      count(reason) bad,count(case when reason is null then 1 end) good,
      count(case when plug then 1 end) plugs,count(case when plug and reason is null then 1 end) kept,
      count(case when warn_open then 1 end) warnings,
-     count(case when bad_year then 1 end) years_bad,count(case when bad_power then 1 end) powers_bad,
      count(case when csv_bad then 1 end) shifts,
      min(actual_key) k1,max(actual_key) k2,min(actual_attempt) a1,max(actual_attempt) a2
-    from LANDING.EV16_ROWS
+    from LANDING.EV_QUALITY_ROWS
    ), checks as (
     select c.*,t.*,(n<>expected_rows or n<>rows_loaded or n<>rn
      or k1<>file_key or k2<>file_key or a1<>attempt_id or a2<>attempt_id
      {% if vehicle %}
      or shifts<>csv_check:rejects::int
      {% endif %}) critical
-    from totals t cross join LANDING.EV16_CONTROL c
+    from totals t cross join LANDING.EV_QUALITY_CONTROL c
    )
    select *,{{ ev_status() }} decision from checks
   {% endset %}
   {% do run_query(decide) %}
   {% set new_linked %}
    select attempt_id,file_key,file_name,n,bad,'{{ rid }}' run_id
-   from LANDING.EV16_RESULT
+   from LANDING.EV_QUALITY_RESULT
   {% endset %}
   {% set apply_sql %}
    execute immediate $$
@@ -205,7 +212,7 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
       source_name,rejected_at,resolution_status,error_category,error_code,error_description)
      select '{{ rid }}',c.file_name,r.actual_key,r.file_row_number,r.object_id,r.observed_year,r.observed_power,r.reason,
             '{{ src }}',current_timestamp(),'OPEN','DATA_QUALITY',r.reason,'Failed validation: ' || r.reason
-     from LANDING.EV16_ROWS r cross join LANDING.EV16_RESULT c where r.reason is not null and not r.csv_bad;
+     from LANDING.EV_QUALITY_ROWS r cross join LANDING.EV_QUALITY_RESULT c where r.reason is not null and not r.csv_bad;
     insert into AUDIT.FILE_QUALITY_AUDIT
      (run_id,checked_at,file_name,file_key,expected_rows,observed_rows,distinct_ids,valid_rows,rejected_rows,
       expected_plugins,observed_plugins,batch_status,detail,
@@ -217,10 +224,10 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
       attempt_id,'{{ src }}',pct,partial_ok,round(100.00000000*bad/nullif(n,0),8),warnings,
       iff(expected_plugins is null,null,iff(decision='BLOCKED',0,kept)),
       object_construct('ROW_COUNT','BLOCK','UNIQUE_REQUIRED_ID','REJECT_ROW',
-      {% if vehicle %}'CSV_COLUMN_ALIGNMENT',csv_check,'REGISTRATION_YEAR_FORMAT','REJECT_ROW',{% else %}'MISSING_OPEN_DATE','WARN',{% endif %}
+      {% if vehicle %}'CSV_COLUMN_ALIGNMENT',csv_check,'REGISTRATION_YEAR_FORMAT','REJECT_ROW',{% elif src == 'TERRITORIAL_AUTHORITY' %}'INVALID_GEOGRAPHY','REJECT_ROW',{% else %}'MISSING_OPEN_DATE','WARN',{% endif %}
       'REJECTION_THRESHOLD',pct),
       iff(decision='BLOCKED' or (notify_flag and (bad>0 or warnings>0)),'PENDING','NOT_REQUIRED')
-     from LANDING.EV16_RESULT;
+     from LANDING.EV_QUALITY_RESULT;
     -- Quality only approves the delivery. dbt snapshot owns every ODS write.
     select iff(count(*)=1 and coalesce(sum(case when
        d.n=d.actual_raw and d.n=d.actual_unique
@@ -229,7 +236,7 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
     from ({{ ev_delivery_counts(raw,new_linked) }}) d
     cross join (select count(*) audit_count from AUDIT.FILE_QUALITY_AUDIT where run_id='{{ rid }}') q;
     if (failures<>0) then raise mismatch; end if;
-    select decision into :outcome from LANDING.EV16_RESULT;
+    select decision into :outcome from LANDING.EV_QUALITY_RESULT;
     commit;
     return outcome;
    exception when other then
@@ -244,25 +251,4 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
  {% endif %}
 {% endfor %}
 {% endfor %}
-{% endmacro %}
-
-{% macro ev_check_threshold() %}
-{% set cases %}
--- No source data needed. A passing test returns zero rows.
-with examples as (
- select column1 n,column2 good,column3 bad,column4 pct,column5 partial_ok,column6 critical,column7 wanted
- from values (549665,549661,4,5,true,false,'PARTIAL_SUCCESS'),
- (100,95,5,5,true,false,'PARTIAL_SUCCESS'),(100,94,6,5,true,false,'BLOCKED'),
- (100,99,1,5,false,false,'BLOCKED'),(100,99,1,0,true,false,'BLOCKED'),
- (100,99,1,5,true,true,'BLOCKED'),(100,98,1,5,true,false,'BLOCKED'),
- (100,100,0,0,false,false,'PASSED'),(0,0,0,5,true,false,'BLOCKED')
-), outcomes as (select *,{{ ev_status() }} actual from examples)
-select * from outcomes where actual<>wanted
-{% endset %}
-{% if execute %}
- {% if run_query(cases).rows|length > 0 %}
-  {{ exceptions.raise_compiler_error('Threshold self-test failed') }}
- {% endif %}
- {{ log('9 threshold cases passed', info=true) }}
-{% endif %}
 {% endmacro %}

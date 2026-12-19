@@ -9,8 +9,6 @@
     key_expression
 ) %}
 
-    {# 1. Validate environment #}
-
     {% if feed not in ['VEHICLES', 'CHARGING_STATIONS']
         or target.database | upper != 'NZ_EV_ANALYTICS_DEV'
         or target.role | upper != 'EV_DBT_DEV'
@@ -24,7 +22,7 @@
     {% endif %}
 
 
-    {# 2. Identify approved file versions #}
+    {# Identify approved, unprocessed deliveries #}
 
     {% set approved %}
 
@@ -55,6 +53,7 @@
 
         WHERE a.source_name = '{{ feed }}'
           AND a.load_status = 'LOADED'
+          AND a.ods_processed_at IS NULL
           AND q.batch_status IN (
               'PASSED',
               'PARTIAL_SUCCESS'
@@ -69,7 +68,7 @@
     {% endset %}
 
 
-    {# 3. Exclude rejected records #}
+    {# Prepare approved snapshot records #}
 
     {% set input_sql %}
 
@@ -84,8 +83,7 @@
             SELECT
                 o.*,
                 {{ key_expression }} AS entity_id,
-                p.snapshot_date AS source_snapshot_date,
-                p.started_at AS delivery_started_at
+                p.snapshot_date AS source_snapshot_date
 
             FROM {{ delivery }} o
 
@@ -107,31 +105,16 @@
 
         )
 
-        {# 4. Select the latest approved record per entity #}
-
-        SELECT * EXCLUDE (delivery_started_at)
+        SELECT *
 
         FROM valid_records
 
         WHERE entity_id IS NOT NULL
 
-        QUALIFY ROW_NUMBER() OVER (
-
-            PARTITION BY entity_id
-
-            ORDER BY
-                source_snapshot_date DESC,
-                file_name DESC,
-                delivery_started_at DESC,
-                attempt_id DESC,
-                file_row_number DESC
-
-        ) = 1
-
     {% endset %}
 
 
-    {# 5. Validate snapshot input before writing ODS #}
+    {# Reconcile approved records before writing ODS #}
 
     {% if execute %}
 
@@ -151,39 +134,60 @@
 
             SELECT
                 (SELECT COUNT(*) FROM approved),
+
+                (SELECT COALESCE(SUM(valid_rows), 0)
+                 FROM approved),
+
                 (SELECT COUNT(*) FROM input_rows),
+
                 (SELECT COUNT(DISTINCT entity_id)
                  FROM input_rows),
+
                 (
                     SELECT COUNT(*)
-                    FROM (
-                        SELECT attempt_id
-                        FROM approved
-                        GROUP BY attempt_id
-                        HAVING COUNT(*) <> 1
-                    )
+                    FROM {{ ingestion }} a
+                    JOIN {{ quality }} q
+                        ON a.quality_run_id = q.run_id
+                       AND a.attempt_id = q.attempt_id
+                       AND a.source_name = q.source_name
+                       AND a.file_name = q.file_name
+                       AND a.file_key = q.file_key
+
+                    WHERE a.source_name = '{{ feed }}'
+                      AND a.load_status = 'LOADED'
+                      AND a.ods_processed_at IS NULL
+                      AND q.batch_status IN (
+                          'PASSED',
+                          'PARTIAL_SUCCESS'
+                      )
                 )
 
         {% endset %}
 
         {% set result = run_query(guard).rows[0] %}
 
-        {% if result[0] <= 0
-            or result[1] <= 0
+        {% if result[0] > 1
+            or result[0] != result[4]
             or result[1] != result[2]
-            or result[3] != 0 %}
+            or result[2] != result[3] %}
 
             {{ exceptions.raise_compiler_error(
-                'Snapshot input validation failed for '
-                ~ feed ~ ': ' ~ result
+                'Snapshot reconciliation failed for '
+                ~ feed
+                ~ ' | Approved deliveries: ' ~ result[0]
+                ~ ' | Expected rows: ' ~ result[1]
+                ~ ' | Input rows: ' ~ result[2]
+                ~ ' | Unique entities: ' ~ result[3]
+                ~ ' | Pending quality approvals: ' ~ result[4]
             ) }}
 
         {% endif %}
 
         {{ log(
             'Snapshot input PASS: ' ~ feed
-            ~ ' | Approved deliveries: ' ~ result[0]
-            ~ ' | Unique entities: ' ~ result[1],
+            ~ ' | Pending deliveries: ' ~ result[0]
+            ~ ' | Approved rows: ' ~ result[1]
+            ~ ' | Snapshot rows: ' ~ result[2],
             info=true
         ) }}
 

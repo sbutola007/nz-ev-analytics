@@ -9,3 +9,17 @@ models:
   nz_ev_analytics:
     landing:
       +materialized: copy_into
+
+    ods:
+      +schema: ODS
+      +materialized: table
+      +transient: false      
+
+    staging:
+      +materialized: view
+      +schema: STAGING
+
+    marts:
+      +schema: MARTS
+      +materialized: table
+      +transient: false

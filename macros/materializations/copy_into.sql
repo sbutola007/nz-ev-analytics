@@ -5,8 +5,11 @@
 
     {% set env = target.name | upper %}
     {% set db = target.database | upper %}
-    {% set src = config.require('feed') %}
-    {% set feed_format = config.require('feed_format') %}
+    {% set src = config.get('meta', {}).get('feed') %}
+    {% if src not in ['VEHICLES', 'CHARGING_STATIONS', 'TERRITORIAL_AUTHORITY'] %}
+        {{ exceptions.raise_compiler_error('Missing or unsupported meta.feed') }}
+    {% endif %}
+
 
     {% if env != 'DEV'
         or db != 'NZ_EV_ANALYTICS_DEV'
@@ -22,7 +25,7 @@
     {% endif %}
 
     {% if flags.FULL_REFRESH
-        or src not in ['VEHICLES', 'CHARGING_STATIONS'] %}
+        or src not in ['VEHICLES', 'CHARGING_STATIONS', 'TERRITORIAL_AUTHORITY'] %}
 
         {{ exceptions.raise_compiler_error(
             'Full refresh is disabled or unsupported feed: ' ~ src
@@ -49,13 +52,11 @@
 
     {% set cfg_sql %}
 
-        SELECT filename_regex
+        SELECT filename_regex, stage_name, format_name
         FROM {{ db }}.CONFIG.INGESTION_CONFIG
         WHERE source_name = '{{ src }}'
           AND is_active
           AND target_table = '{{ this.identifier | upper }}'
-          AND stage_name = 'EV_SOURCES'
-          AND format_name = '{{ feed_format }}'
 
     {% endset %}
 
@@ -70,12 +71,21 @@
     {% endif %}
 
     {% set pattern = cfg.rows[0][0] %}
+    {% set stage_name = cfg.rows[0][1] %}
+    {% set feed_format = cfg.rows[0][2] %}
+    {% for identifier in [stage_name, feed_format] %}
+        {% if not identifier or not modules.re.fullmatch('[A-Z_][A-Z0-9_]*', identifier) %}
+            {{ exceptions.raise_compiler_error('Invalid configured stage or format') }}
+        {% endif %}
+    {% endfor %}
+    {% set stage = db ~ '.LANDING.' ~ stage_name %}
+    {% set format = db ~ '.LANDING.' ~ feed_format %}
 
 
     {# 3. Automatically discover files in S3 #}
 
     {% set listed = run_query(
-        'LIST @' ~ db ~ '.LANDING.EV_SOURCES'
+        'LIST @' ~ stage
     ) %}
 
     {% set files = [] %}
@@ -112,32 +122,71 @@
     ) }}
 
 
-    {# 4. Register new file versions automatically #}
+    {# 4. Recover unfinished deliveries before discovering new versions #}
 
+    {% set pending_sql %}
+        SELECT attempt_id, load_status, file_name, file_key, rows_loaded
+        FROM {{ db }}.AUDIT.INGESTION_AUDIT
+        WHERE source_name = '{{ src }}'
+          AND load_status IN ('STARTED','BLOCKED','LOADED')
+          AND ods_processed_at IS NULL
+    {% endset %}
+    {% set pending = run_query(pending_sql).rows %}
     {% set deliveries = [] %}
 
-    {% for file in files | sort %}
-
-        {% set delivery = ev_register_files(
-            db,
-            src,
-            file,
-            feed_format
-        ) %}
-
-        {% if delivery.expected is none
-            or delivery.expected <= 0 %}
-
-            {{ exceptions.raise_compiler_error(
-                'Invalid manifest row count for ' ~ file
-            ) }}
-
+    {% if pending | length > 0 %}
+        {% if pending | length != 1 or pending[0][1] != 'LOADED' %}
+            {{ exceptions.raise_compiler_error('Unresolved ingestion requires review: ' ~ src) }}
         {% endif %}
-
-        {% do deliveries.append(delivery) %}
-
-    {% endfor %}
-
+        {% set recovery_sql %}
+            SELECT COUNT(*), COUNT(DISTINCT file_row_number)
+            FROM {{ this }} r
+            JOIN {{ db }}.AUDIT.INGESTION_AUDIT a
+              ON r.attempt_id = a.attempt_id
+             AND r.file_name = a.file_name AND r.file_key = a.file_key
+            WHERE a.source_name = '{{ src }}'
+              AND a.load_status = 'LOADED' AND a.ods_processed_at IS NULL
+        {% endset %}
+        {% set recovered = run_query(recovery_sql).rows[0] %}
+        {% if recovered[0] <= 0 or recovered[0] != pending[0][4] or recovered[1] != recovered[0] %}
+            {{ exceptions.raise_compiler_error('Pending LANDING batch does not reconcile: ' ~ src) }}
+        {% endif %}
+        {{ log(src ~ ' | Pending batch retained for recovery', info=true) }}
+    {% else %}
+        {% for file in files | sort %}
+            {% set delivery = ev_register_files(db, src, file, feed_format, stage_name) %}
+            {% if delivery.expected is none or delivery.expected <= 0 %}
+                {{ exceptions.raise_compiler_error('Invalid manifest row count: ' ~ file) }}
+            {% endif %}
+            {% set done_sql %}
+                SELECT COUNT(*) FROM {{ db }}.AUDIT.INGESTION_AUDIT
+                WHERE source_name = '{{ src }}' AND file_name = '{{ delivery.file }}'
+                  AND file_key = '{{ delivery.key }}' AND load_status = 'LOADED'
+                  AND ods_processed_at IS NOT NULL
+            {% endset %}
+            {% if run_query(done_sql).rows[0][0] == 0 %}
+                {% set stamp = modules.re.search('[0-9]{8}', file).group() %}
+                {% set older_sql %}
+                    SELECT COUNT(*) FROM {{ db }}.AUDIT.INGESTION_AUDIT
+                    WHERE source_name = '{{ src }}' AND load_status = 'LOADED'
+                      AND ods_processed_at IS NOT NULL
+                      AND (delivery_date > TO_DATE('{{ stamp }}','YYYYMMDD')
+                        OR (delivery_date = TO_DATE('{{ stamp }}','YYYYMMDD')
+                            AND file_name > '{{ file }}'))
+                {% endset %}
+                {% if run_query(older_sql).rows[0][0] > 0 %}
+                    {{ exceptions.raise_compiler_error('Older delivery requires review: ' ~ file) }}
+                {% endif %}
+                {% do deliveries.append(delivery) %}
+            {% endif %}
+        {% endfor %}
+        {% if deliveries | length > 1 %}
+            {{ exceptions.raise_compiler_error('Multiple new deliveries require ordered replay: ' ~ src) }}
+        {% endif %}
+        {% if deliveries | length == 1 %}
+            {% do run_query('TRUNCATE TABLE ' ~ this) %}
+        {% endif %}
+    {% endif %}
 
     {# 5. Process each discovered file version #}
 
@@ -147,91 +196,6 @@
         {% set expected = delivery.expected %}
         {% set key = delivery.key %}
         {% set attempt = invocation_id ~ '-' ~ src ~ '-' ~ file %}
-
-
-        {# Check whether this exact version already exists in RAW #}
-
-        {% set prior_sql %}
-
-            SELECT
-                COUNT(*),
-                COUNT(DISTINCT r.file_row_number),
-                COUNT(DISTINCT r.attempt_id),
-                COUNT(DISTINCT r.file_key),
-                COUNT(a.attempt_id)
-
-            FROM {{ this }} r
-
-            LEFT JOIN {{ db }}.AUDIT.INGESTION_AUDIT a
-                ON a.attempt_id = r.attempt_id
-               AND a.file_key = r.file_key
-               AND a.file_name = r.file_name
-               AND a.source_name = '{{ src }}'
-               AND a.load_status = 'LOADED'
-               AND a.rows_loaded = {{ expected }}
-
-            WHERE r.file_name = '{{ file }}'
-              AND r.file_key = '{{ key }}'
-
-        {% endset %}
-
-        {% set prior = run_query(prior_sql).rows[0] %}
-
-
-        {% if prior[0] > 0 %}
-
-            {# Existing version must reconcile before skipping #}
-
-            {% if prior[0] != expected
-                or prior[1] != expected
-                or prior[2] != 1
-                or prior[3] != 1
-                or prior[4] != expected %}
-
-                {{ exceptions.raise_compiler_error(
-                    'Previously landed version needs review: ' ~ file
-                ) }}
-
-            {% endif %}
-
-            {{ log(
-                'Already landed. Skipping unchanged file: ' ~ file,
-                info=true
-            ) }}
-
-
-        {% else %}
-
-            {# Check for unresolved attempts for this version #}
-
-            {% set unresolved_sql %}
-
-                SELECT COUNT(*)
-                FROM {{ db }}.AUDIT.INGESTION_AUDIT
-                WHERE source_name = '{{ src }}'
-                  AND file_name = '{{ file }}'
-                  AND (
-                      file_key = '{{ key }}'
-                      OR file_key IS NULL
-                  )
-                  AND load_status IN (
-                      'STARTED',
-                      'BLOCKED',
-                      'LOADED'
-                  )
-
-            {% endset %}
-
-            {% set unresolved = run_query(unresolved_sql) %}
-
-            {% if unresolved.rows[0][0] > 0 %}
-
-                {{ exceptions.raise_compiler_error(
-                    'Existing ingestion attempt requires review: '
-                    ~ file
-                ) }}
-
-            {% endif %}
 
 
             {# 6. Record ingestion start #}
@@ -244,7 +208,8 @@
                     source_name,
                     file_name,
                     file_key,
-                    load_status
+                    load_status,
+                    delivery_date
                 )
                 VALUES
                 (
@@ -252,7 +217,8 @@
                     '{{ src }}',
                     '{{ file }}',
                     '{{ key }}',
-                    'STARTED'
+                    'STARTED',
+                    TO_DATE('{{ modules.re.search('[0-9]{8}', file).group() }}','YYYYMMDD')
                 )
 
             {% endset %}
@@ -269,7 +235,9 @@
                     src,
                     file,
                     expected,
-                    attempt
+                    attempt,
+                    stage_name=stage_name,
+                    feed_format=feed_format
                 ) %}
 
                 {% set guard_key_sql %}
@@ -304,6 +272,8 @@
             ) %}
 
                 {{ sql
+                    | replace('__EV_STAGE__', stage)
+                    | replace('__EV_FORMAT__', format)
                     | replace('__EV_FILE__', file)
                     | replace('__EV_ATTEMPT__', attempt)
                 }}
@@ -385,8 +355,6 @@
                 ~ ' | Quality approval pending',
                 info=true
             ) }}
-
-        {% endif %}
 
     {% endfor %}
 

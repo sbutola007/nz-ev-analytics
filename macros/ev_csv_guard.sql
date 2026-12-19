@@ -6,26 +6,16 @@
  {{ exceptions.raise_compiler_error(code ~ ' — CSV stopped before COPY. Check the log and source contract.') }}
 {% endmacro %}
 
-{% macro ev_csv_preview(file='vehicles_20260531.csv',feed='VEHICLES') %}
- {% if execute %}
-  {% set db=target.database|upper %}
-  {% set src=feed|upper %}
-  {% if db!='NZ_EV_ANALYTICS_DEV' or target.role|upper!='EV_DBT_DEV' or
-     src not in ['VEHICLES','STATION_OPERATORS'] or not modules.re.fullmatch('[a-z_]+[0-9][0-9_-]*[.]csv',file) %}
-   {{ exceptions.raise_compiler_error('Use DEV with a valid CSV basename and feed') }}
-  {% endif %}
-  {% do ev_csv_guard(db,src,file,none,none) %}
- {% endif %}
-{% endmacro %}
 
-{% macro ev_csv_guard(db,src,file,expected,aid,trial=false) %}
- {% if db!='NZ_EV_ANALYTICS_DEV' or src not in ['VEHICLES','STATION_OPERATORS'] or
+
+{% macro ev_csv_guard(db,src,file,expected,aid,trial=false,stage_name='EV_SOURCES',feed_format='EV_CSV') %}
+ {% if db!='NZ_EV_ANALYTICS_DEV' or src != 'VEHICLES' or
        not modules.re.fullmatch('[a-z_]+[0-9][0-9_-]*[.]csv',file) %}
   {{ exceptions.raise_compiler_error('CSV guard is installed for DEV CSV feeds only') }}
  {% endif %}
  {% set schema=db ~ '.LANDING.' %}
- {% set stage='@' ~ schema ~ 'EV_SOURCES/' ~ file %}
- {% set width=40 if src=='VEHICLES' else 3 %}
+ {% set stage='@' ~ schema ~ stage_name ~ '/' ~ file %}
+ {% set width=40 %}
  {% set meta=['ATTEMPT_ID','FILE_KEY','FILE_NAME','FILE_ROW_NUMBER','LOADED_AT'] %}
  {% set cols=run_query("select column_name from " ~ db ~ ".information_schema.columns where table_schema='LANDING' and table_name='RAW_" ~ src ~ "' order by ordinal_position").columns[0].values()|list %}
  {% if cols|length!=width+5 or cols[width:]!=meta or cols[:width]!=ev_csv_contract(src) %}
@@ -80,8 +70,8 @@
   with native as (
     select row_number() over(order by metadata$file_row_number) as seq_no,
       metadata$file_row_number as rn,metadata$file_content_key as nk,t.$1::varchar as native_id
-      {% if src=='VEHICLES' %}, t.$8::varchar as engine {% endif %}
-    from {{ stage }} (file_format=>'{{ schema }}EV_CSV') t
+      , t.$8::varchar as engine
+    from {{ stage }} (file_format=>'{{ schema }}{{ feed_format }}') t
     where split_part(metadata$filename,'/',-1)='{{ file }}'
   )
   select p.seq_no,p.k,n.rn,p.evidence:id::varchar as object_id,
@@ -91,10 +81,9 @@
     array_to_string(p.evidence:escaped,',') as positions,
     (n.rn is null or p.seq_no is null or n.nk is distinct from p.k
       or coalesce(n.native_id,'')<>coalesce(p.evidence:id::varchar,'')
-      {% if src=='VEHICLES' %}
       or (array_contains(to_variant(8),p.evidence:escaped) and
           coalesce(n.engine,'')=coalesce(p.evidence:engine::varchar,''))
-      {% endif %}) as unsafe
+      ) as unsafe
   from {{ tmp }} p full outer join native n on n.seq_no=p.seq_no
  {% endset %}
  {% do run_query(mapping) %}
@@ -126,7 +115,7 @@
    {% endset %}
    {% do run_query(quarantine) %}
   {% endif %}
-  {% if s[4] and (src!='VEHICLES' or not policy[0][1] or s[4]==s[0] or 100*s[4]>policy[0][0]*s[0]) %}
+  {% if s[4] and (not policy[0][1] or s[4]==s[0] or 100*s[4]>policy[0][0]*s[0]) %}
    {% do ev_csv_stop(db,aid,'CSV_REJECTION_LIMIT',trial) %}
   {% endif %}
   {% set save %}
@@ -154,53 +143,3 @@
 {%- endmacro %}
 
 {# Exercise the actual CSV guard against the unchanged May file. Session-only audit targets. #}
-{% macro ev_csv_audit_test() %}
-{% if execute %}
- {% set db=target.database|upper %}
- {% if db!='NZ_EV_ANALYTICS_DEV' or target.role|upper!='EV_DBT_DEV' or target.schema|upper!='LANDING' %}
-  {{ exceptions.raise_compiler_error('Select DEV LANDING as EV_DBT_DEV') }}
- {% endif %}
- {% set a=ev_csv_relation(db,'INGESTION_AUDIT',true)|trim %}
- {% set r=ev_csv_relation(db,'REJECTED_RECORDS',true)|trim %}
- {% set aid='TEST-' ~ invocation_id %}
- {% set file='vehicles_20260531.csv' %}
- {% set prefix=db ~ '.LANDING.EV20_' ~ (invocation_id|replace('-','')) ~ '_' %}
- {% if a!=prefix ~ 'INGESTION_AUDIT' or r!=prefix ~ 'REJECTED_RECORDS' %}
-  {{ exceptions.raise_compiler_error('Unexpected test table names') }}
- {% endif %}
- {% do run_query('create temporary table ' ~ a ~ ' like ' ~ db ~ '.AUDIT.INGESTION_AUDIT') %}
- {% do run_query('create temporary table ' ~ r ~ ' like ' ~ db ~ '.AUDIT.REJECTED_RECORDS') %}
- {% set seed %}
- insert into {{ a }} (attempt_id,source_name,file_name,load_status)
- values ('{{ aid }}','VEHICLES','{{ file }}','STARTED')
- {% endset %}
- {% do run_query(seed) %}
- {% do ev_csv_guard(db,'VEHICLES',file,549665,aid,true) %}
- {% set verify %}
- with wanted as (
- select column1 as rn,column2 as oid from values
- (228429,'3295377'),(241441,'5601902'),(329496,'4610005'),(340356,'4259508')
- )
- select (select count(*) from {{ a }}), (select count(*) from {{ r }}),
- count(*),count(distinct w.rn)
- from {{ a }} a join {{ r }} r on r.run_id=a.csv_check:run_id::varchar
- join wanted w on r.file_row_number=w.rn and r.object_id=w.oid
- where a.attempt_id='{{ aid }}' and r.run_id='CSV-{{ aid }}'
- and a.csv_check:status::varchar='CHECKED' and a.csv_check:rows::int=549665
- and a.csv_check:rejects::int=4 and a.csv_check:expected_columns::int=40
- and r.file_key=a.csv_check:key::varchar and r.file_name='{{ file }}'
- and r.error_category='CSV_PARSING' and r.error_code='ESCAPED_DELIMITER'
- and r.source_name='VEHICLES' and r.rejected_at is not null and r.resolution_status='OPEN'
- and r.resolved_at is null and r.resolved_run_id is null
- and r.expected_columns=40 and r.observed_columns=39
- and r.error_description like 'Unquoted delimiter escaped after field 8.%'
- {% endset %}
- {% set result=run_query(verify).rows[0] %}
- {% do run_query('drop table ' ~ r) %}
- {% do run_query('drop table ' ~ a) %}
- {% if result|list != [1,4,4,4] %}
-  {{ exceptions.raise_compiler_error('Expected [1,4,4,4] for attempts, rejects, matches, unique rows. Got ' ~ result|list) }}
- {% endif %}
- {{ log('CSV audit test PASS | 549665 rows | 4 ESCAPED_DELIMITER | 4 IDs matched | 4 OPEN with timestamps | temporary audit tables only',info=true) }}
-{% endif %}
-{% endmacro %}

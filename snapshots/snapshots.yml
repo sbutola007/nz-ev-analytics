@@ -1,0 +1,50 @@
+version: 2
+
+snapshots:
+
+  - name: ev_vehicles_scd2
+    description: >
+      SCD Type 2 history of approved vehicle records.
+      Tracks changes to vehicle attributes while preserving
+      previous versions.
+
+    columns:
+      - name: objectid
+        description: Source vehicle identifier.
+
+      - name: dbt_scd_id
+        description: Unique identifier for each historical record version.
+        data_tests:
+          - not_null
+          - unique
+
+      - name: dbt_valid_from
+        description: Timestamp when the record version became effective.
+        data_tests:
+          - not_null
+
+      - name: dbt_valid_to
+        description: Expiry timestamp. NULL identifies the current version.
+
+  - name: ev_charging_stations_scd2
+    description: >
+      SCD Type 2 history of approved charging station records.
+      Preserves historical changes to charging station attributes.
+
+    columns:
+      - name: payload
+        description: Charging station source JSON attributes.
+
+      - name: dbt_scd_id
+        description: Unique identifier for each historical record version.
+        data_tests:
+          - not_null
+          - unique
+
+      - name: dbt_valid_from
+        description: Timestamp when the record version became effective.
+        data_tests:
+          - not_null
+
+      - name: dbt_valid_to
+        description: Expiry timestamp. NULL identifies the current version.

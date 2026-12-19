@@ -1,0 +1,235 @@
+
+version: 2
+
+models:
+
+  - name: dim_vehicle
+    description: Current descriptive vehicle attributes.
+
+    columns:
+      - name: vehicle_id
+        description: Unique vehicle business key.
+        data_tests:
+          - not_null
+          - unique
+
+      - name: refreshed_at
+        description: Timestamp of the MARTS table refresh.
+
+
+  - name: dim_charging_station
+    description: Current charging station attributes.
+
+    columns:
+      - name: station_id
+        description: Unique charging station business key.
+        data_tests:
+          - not_null
+          - unique
+
+      - name: refreshed_at
+        description: Timestamp of the MARTS table refresh.
+
+
+  - name: dim_date
+    description: Shared calendar dimension.
+
+    columns:
+      - name: date_key
+        description: Calendar date key in YYYYMMDD format.
+        data_tests:
+          - not_null
+          - unique
+
+      - name: refreshed_at
+        description: Timestamp of the MARTS table refresh.
+
+
+  - name: dim_territorial_authority
+    description: >
+      Shared geographical dimension containing official
+      Stats NZ territorial authorities.
+
+    columns:
+      - name: territorial_authority_code
+        description: Official territorial authority code.
+        data_tests:
+          - not_null
+          - unique
+
+      - name: territorial_authority_name
+        description: Official name including Māori macrons.
+        data_tests:
+          - not_null
+
+      - name: territorial_authority_name_ascii
+        description: ASCII representation of the official name.
+
+      - name: source_snapshot_date
+        description: Source reference dataset snapshot date.
+
+      - name: refreshed_at
+        description: Timestamp of the MARTS table refresh.
+
+
+  - name: fact_vehicle_registration
+    description: One row per current vehicle.
+
+    columns:
+      - name: vehicle_id
+        data_tests:
+          - not_null
+          - unique
+          - relationships:
+              arguments:
+                to: ref('dim_vehicle')
+                field: vehicle_id
+
+      - name: registration_date_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+
+      - name: territorial_authority_code
+        description: >
+          Shared geographical business key.
+          NULL when the source location cannot be mapped.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_territorial_authority')
+                field: territorial_authority_code
+
+      - name: vehicle_count
+        description: Additive vehicle count, one per vehicle.
+
+      - name: plugin_vehicle_count
+        description: One for BEV or PHEV vehicles, otherwise zero.
+
+      - name: source_snapshot_date
+        description: Source snapshot date of the current ODS version.
+
+      - name: refreshed_at
+        description: Timestamp of the MARTS table refresh.
+
+
+  - name: fact_charging_infrastructure
+    description: One row per current charging station.
+
+    columns:
+      - name: station_id
+        data_tests:
+          - not_null
+          - unique
+          - relationships:
+              arguments:
+                to: ref('dim_charging_station')
+                field: station_id
+
+      - name: operational_date_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+
+      - name: territorial_authority_code
+        description: >
+          Shared geographical business key.
+          NULL when station coordinates cannot be mapped.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_territorial_authority')
+                field: territorial_authority_code
+
+      - name: charging_station_count
+        description: Additive station count, one per station.
+
+      - name: number_of_connectors
+        description: Number of reported charging connectors.
+
+      - name: source_snapshot_date
+        description: Source snapshot date of the current ODS version.
+
+      - name: refreshed_at
+        description: Timestamp of the MARTS table refresh.
+
+
+  - name: fact_national_ev_summary
+    description: >
+      National-level summary of current vehicle adoption
+      and charging infrastructure across New Zealand.
+      Includes records without geographical mapping.
+      One national summary row.
+
+    columns:
+      - name: total_vehicles
+        description: Total vehicles within the supplied dataset.
+
+      - name: bev_count
+        description: Total battery electric vehicles.
+
+      - name: phev_count
+        description: Total plug-in hybrid electric vehicles.
+
+      - name: hev_count
+        description: Total hybrid electric vehicles.
+
+      - name: plugin_vehicle_count
+        description: Total BEV and PHEV vehicles.
+
+      - name: charging_station_count
+        description: Total charging stations.
+
+      - name: vehicles_per_station
+        description: >
+          Number of plug-in vehicles per charging station.
+          NULL when no charging stations are available.
+
+      - name: refreshed_at
+        description: Timestamp of the MARTS table refresh.
+
+
+  - name: fact_regional_ev_summary
+    description: >
+      Current vehicle adoption and charging infrastructure
+      metrics aggregated by territorial authority.
+      One row per territorial authority.
+      Excludes records without geographical mapping.
+
+    columns:
+      - name: territorial_authority_code
+        data_tests:
+          - not_null
+          - unique
+          - relationships:
+              arguments:
+                to: ref('dim_territorial_authority')
+                field: territorial_authority_code
+
+      - name: total_vehicles
+        description: Total vehicles within the supplied dataset.
+
+      - name: plugin_vehicles
+        description: Total BEV and PHEV vehicles.
+
+      - name: charging_stations
+        description: Total mapped charging stations.
+
+      - name: total_connectors
+        description: Total reported charging connectors.
+
+      - name: plugin_vehicle_percentage
+        description: Percentage of vehicles that are BEV or PHEV.
+
+      - name: plugin_vehicles_per_station
+        description: Number of plug-in vehicles per charging station.
+
+      - name: plugin_vehicles_per_connector
+        description: Number of plug-in vehicles per charging connector.
+
+      - name: refreshed_at
+        description: Timestamp of the MARTS table refresh.
