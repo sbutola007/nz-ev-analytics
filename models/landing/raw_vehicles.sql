@@ -45,3 +45,59 @@ copy into {{ this }} (
     file_key,
     file_name,
     file_row_number,
+    loaded_at
+)
+from (
+    select
+        t.$1,
+        t.$2,
+        t.$3,
+        t.$4,
+        t.$5,
+        t.$6,
+        t.$7,
+        t.$8,
+        t.$9,
+        t.$10,
+        t.$11,
+        t.$12,
+        t.$13,
+        t.$14,
+        t.$15,
+        t.$16,
+        t.$17,
+        t.$18,
+        t.$19,
+        t.$20,
+        t.$21,
+        t.$22,
+        t.$23,
+        t.$24,
+        t.$25,
+        t.$26,
+        t.$27,
+        t.$28,
+        t.$29,
+        t.$30,
+        t.$31,
+        t.$32,
+        t.$33,
+        t.$34,
+        t.$35,
+        t.$36,
+        t.$37,
+        t.$38,
+        t.$39,
+        t.$40,
+        '__EV_ATTEMPT__',
+        metadata$file_content_key,
+        split_part(metadata$filename, '/', -1),
+        metadata$file_row_number,
+        metadata$start_scan_time
+    from @__EV_STAGE__ t
+)
+files = ('__EV_FILE__')
+file_format = (format_name = '__EV_FORMAT__')
+on_error = 'ABORT_STATEMENT'
+force = true
+purge = false
