@@ -65,6 +65,19 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
  where a.source_name='{{ src }}'
    and a.ods_processed_at is null
    and a.load_status <> 'MISSING_FILE'
+   -- Retain failed attempts in AUDIT, but do not revalidate a recovered attempt.
+   and not (
+       a.load_status = 'FAILED'
+       and exists (
+           select 1
+           from AUDIT.INGESTION_AUDIT retry
+           where retry.source_name = a.source_name
+             and retry.file_name = a.file_name
+             and retry.file_key = a.file_key
+             and retry.load_status = 'LOADED'
+             and retry.started_at > a.started_at
+       )
+   )
  order by a.file_name,a.started_at,a.attempt_id
 {% endset %}
 {% set jobs=run_query(pending).rows %}
