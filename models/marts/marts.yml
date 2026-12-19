@@ -233,3 +233,56 @@ models:
 
       - name: refreshed_at
         description: Timestamp of the MARTS table refresh.
+
+
+  - name: fact_annual_ev_summary
+    description: >
+      Annual summary of plug-in vehicle registrations and
+      charging station openings across New Zealand.
+      One row per reporting year.
+      Excludes charging stations with missing or future
+      operational dates from historical analysis.
+      Cumulative trends are reconstructed from current
+      source records and do not represent exact historical
+      fleet or infrastructure snapshots.
+
+    columns:
+      - name: reporting_year
+        description: Calendar year used for annual trend analysis.
+        data_tests:
+          - not_null
+          - unique
+
+      - name: new_plugin_vehicles
+        description: >
+          Number of BEV and PHEV vehicles in the current
+          dataset registered during the reporting year.
+        data_tests:
+          - not_null
+
+      - name: new_charging_stations
+        description: >
+          Number of charging stations in the current
+          dataset first operational during the reporting year.
+        data_tests:
+          - not_null
+
+      - name: cumulative_plugin_vehicles
+        description: >
+          Running total of plug-in vehicle registrations
+          through the reporting year.
+
+      - name: cumulative_charging_stations
+        description: >
+          Running total of charging stations with valid
+          operational dates through the reporting year.
+
+      - name: plugin_vehicles_per_station
+        description: >
+          Cumulative plug-in vehicles divided by cumulative
+          charging stations. Used as an indicator of potential
+          charging infrastructure pressure.
+          NULL when the station count is zero.
+
+      - name: refreshed_at
+        description: Timestamp of the MARTS table refresh.
