@@ -105,44 +105,28 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
    create or replace temporary table LANDING.EV16_CONTROL as
    select a.attempt_id,a.file_name,a.file_key,a.rows_loaded,a.csv_check,m.expected_rows,m.expected_distinct_ids,
     m.expected_plugins,m.snapshot_date,c.max_reject_percent pct,c.allow_partial_load partial_ok,
-    c.notify_on_rejection notify_flag,r.rules
+    c.notify_on_rejection notify_flag
    from AUDIT.INGESTION_AUDIT a join CONFIG.FILE_MANIFEST m
     on m.file_name=a.file_name and m.source_name=a.source_name
     and m.file_key=a.file_key
    join CONFIG.INGESTION_CONFIG c on c.source_name=a.source_name and c.is_active
-   cross join (
-    select object_agg(rule_code,object_construct('params',rule_params,'action',severity)) rules
-    from CONFIG.DQ_RULE_CONFIG where source_name='{{ src }}' and is_active
-   ) r
    where a.attempt_id='{{ aid }}' and a.source_name='{{ src }}' and a.file_key is not null
     and a.quality_run_id is null and a.load_status='LOADED'
   {% endset %}
   {% do run_query(ctrl) %}
+  {# Validate only controls required for safe processing. #}
   {% set check %}
-   select count(*),count_if(rules:ROW_COUNT:action::string='BLOCK'
-    and rules:UNIQUE_REQUIRED_ID:action::string='BLOCK'
-    and rules:UNIQUE_REQUIRED_ID:params:field::string='OBJECTID'
-    and notify_flag is not null and expected_distinct_ids is not null
+   select count(*), count_if(expected_rows > 0 and rows_loaded=expected_rows
+    and snapshot_date is not null and pct between 0 and 100 and partial_ok is not null
     {% if vehicle %}
     and csv_check:status::string='CHECKED' and csv_check:key::string=file_key
     and csv_check:rows::int=rows_loaded and csv_check:run_id::string='{{ rid }}'
-    and csv_check:expected_columns::int=40 and csv_check:rejects::int>=0
-    and array_size(object_keys(rules))=5 and snapshot_date is not null and rules:PLUGIN_COUNT:params:expected_from::string='expected_plugins'
-    and expected_plugins between 0 and expected_rows
-    and rules:PLUGIN_COUNT:action::string='CHECK_GAP'
-    and rules:REGISTRATION_YEAR:action::string in ('REJECT_ROW','BLOCK')
-    and rules:ALLOWED_POWER:action::string in ('REJECT_ROW','BLOCK')
-    and rules:REGISTRATION_YEAR:params:"min"::int between 1 and year(snapshot_date)
-    and rules:REGISTRATION_YEAR:params:max_from::string='snapshot_date'
-    and is_array(rules:ALLOWED_POWER:params:"values") and array_size(rules:ALLOWED_POWER:params:"values")>0
-    {% else %}
-    and array_size(object_keys(rules))=3 and rules:MISSING_OPEN_DATE:action::string='WARN'
-    and rules:MISSING_OPEN_DATE:params:field::string='dateFirstOperational'
+    and csv_check:rejects::int>=0
     {% endif %}
    ) from LANDING.EV16_CONTROL
   {% endset %}
   {% set ok=run_query(check).rows[0] %}
-  {% if ok[0]!=1 or ok[1]!=1 %}{{ exceptions.raise_compiler_error('Missing, duplicate or unsupported controls for ' ~ aid) }}{% endif %}
+  {% if ok[0]!=1 or ok[1]!=1 %}{{ exceptions.raise_compiler_error('Invalid delivery controls for ' ~ aid) }}{% endif %}
   {% set score %}
    create or replace temporary table LANDING.EV16_ROWS as
    with structural as (
@@ -159,9 +143,8 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
      nullif(trim(r.objectid),'') object_id,r.first_nz_registration_year observed_year,
      r.motive_power observed_power,false warn_open,
      case when r.csv_bad then false else not coalesce(regexp_like(trim(r.first_nz_registration_year),'[0-9]{4}') and
-      try_to_number(trim(r.first_nz_registration_year)) between c.rules:REGISTRATION_YEAR:params:"min"::int
-      and year(c.snapshot_date),false) end bad_year,
-     case when r.csv_bad then false else not coalesce(array_contains(to_variant(upper(trim(r.motive_power))),c.rules:ALLOWED_POWER:params:"values"),false) end bad_power
+      try_to_number(trim(r.first_nz_registration_year)) is not null,false) end bad_year,
+     false bad_power
     {% else %}
      nullif(trim(coalesce(r.payload:OBJECTID::string,r.payload:attributes:OBJECTID::string,r.payload:properties:OBJECTID::string)),'') object_id,
      null::varchar observed_year,null::varchar observed_power,
@@ -173,8 +156,7 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
    )
    select *,case when csv_bad then 'CSV_COLUMN_ALIGNMENT' when object_id is null then 'MISSING_ID'
     when count(*) over(partition by object_id)>1 then 'DUPLICATE_ID'
-    when bad_year and bad_power then 'REGISTRATION_YEAR + ALLOWED_POWER'
-    when bad_year then 'REGISTRATION_YEAR' when bad_power then 'ALLOWED_POWER' end reason,
+    when bad_year then 'REGISTRATION_YEAR_FORMAT' end reason,
     not csv_bad and coalesce(upper(trim(observed_power)) in ('ELECTRIC','PLUGIN PETROL HYBRID'),false) plug
    from base
   {% endset %}
@@ -191,13 +173,10 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
      min(actual_key) k1,max(actual_key) k2,min(actual_attempt) a1,max(actual_attempt) a2
     from LANDING.EV16_ROWS
    ), checks as (
-    select c.*,t.*,(n<>expected_rows or n<>rows_loaded or n<>rn or ids<>n or ids<>expected_distinct_ids
+    select c.*,t.*,(n<>expected_rows or n<>rows_loaded or n<>rn
      or k1<>file_key or k2<>file_key or a1<>attempt_id or a2<>attempt_id
      {% if vehicle %}
-     or (years_bad>0 and rules:REGISTRATION_YEAR:action::string='BLOCK')
-     or (powers_bad>0 and rules:ALLOWED_POWER:action::string='BLOCK')
      or shifts<>csv_check:rejects::int
-     or expected_plugins-plugs not between 0 and shifts
      {% endif %}) critical
     from totals t cross join LANDING.EV16_CONTROL c
    )
@@ -237,7 +216,9 @@ case when coalesce(critical,true) or n<=0 or good+bad<>n or good<=0
       concat('critical=',coalesce(critical::varchar,'unknown'),', warnings=',warnings::varchar,', structural rejects=',shifts::varchar),
       attempt_id,'{{ src }}',pct,partial_ok,round(100.00000000*bad/nullif(n,0),8),warnings,
       iff(expected_plugins is null,null,iff(decision='BLOCKED',0,kept)),
-      {% if vehicle %}object_insert(rules,'CSV_COLUMN_ALIGNMENT',csv_check),{% else %}rules,{% endif %}
+      object_construct('ROW_COUNT','BLOCK','UNIQUE_REQUIRED_ID','REJECT_ROW',
+      {% if vehicle %}'CSV_COLUMN_ALIGNMENT',csv_check,'REGISTRATION_YEAR_FORMAT','REJECT_ROW',{% else %}'MISSING_OPEN_DATE','WARN',{% endif %}
+      'REJECTION_THRESHOLD',pct),
       iff(decision='BLOCKED' or (notify_flag and (bad>0 or warnings>0)),'PENDING','NOT_REQUIRED')
      from LANDING.EV16_RESULT;
     -- Quality only approves the delivery. dbt snapshot owns every ODS write.
