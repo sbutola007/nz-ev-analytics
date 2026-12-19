@@ -20,7 +20,7 @@
       AND q.valid_rows = a.rows_loaded
       AND EXISTS (
           SELECT 1
-          FROM {{ this }} r
+          FROM {{ target.database }}.ODS.ODS_TERRITORIAL_AUTHORITY r
           WHERE r.attempt_id = a.attempt_id
             AND r.file_key = a.file_key
             AND r.file_name = a.file_name
@@ -29,6 +29,7 @@
 {% endset %}
 
 {{ config(
+    schema='ODS',
     materialized='incremental',
     incremental_strategy='delete+insert',
     unique_key='TA2026_V1_00',
