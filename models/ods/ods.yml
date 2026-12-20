@@ -1,0 +1,69 @@
+version: 2
+
+models:
+  - name: ods_territorial_authority
+    description: >
+      Latest successfully approved annual territorial authority
+      reference dataset. Historical deliveries remain in LANDING.
+
+    config:
+      contract:
+        enforced: true
+
+    columns:
+      - name: source_snapshot_date
+        data_type: date
+        description: Reference dataset date derived from the source filename.
+
+      - name: wkt
+        data_type: varchar(134217728)
+        description: Original geographical boundary without truncation.
+        data_tests:
+          - not_null
+
+      - name: ta2026_v1_00
+        data_type: varchar
+        description: Unique territorial authority business code.
+        data_tests:
+          - not_null
+          - unique
+
+      - name: ta2026_v1_00_name
+        data_type: varchar
+        description: Official territorial authority name.
+
+      - name: ta2026_v1_00_name_ascii
+        data_type: varchar
+        description: ASCII territorial authority name.
+
+      - name: land_area_sq_km
+        data_type: varchar
+        description: Original source land area.
+
+      - name: area_sq_km
+        data_type: varchar
+        description: Original source total area.
+
+      - name: shape_length
+        data_type: varchar
+        description: Original source boundary length.
+
+      - name: attempt_id
+        data_type: varchar
+        description: Ingestion attempt identifier.
+
+      - name: file_key
+        data_type: varchar
+        description: Source file version identifier.
+
+      - name: file_name
+        data_type: varchar
+        description: Original source filename.
+
+      - name: file_row_number
+        data_type: number(38,0)
+        description: Original source record position.
+
+      - name: loaded_at
+        data_type: timestamp_ltz
+        description: Original ingestion scan timestamp.

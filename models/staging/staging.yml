@@ -1,0 +1,84 @@
+version: 2
+
+models:
+
+  - name: stg_vehicles
+    description: >
+      Current vehicle records with standardised attributes,
+      converted data types and EV classifications.
+
+    columns:
+      - name: vehicle_id
+        data_tests:
+          - not_null
+          - unique
+
+      - name: ev_category
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['BEV', 'PHEV', 'HEV', 'OTHER']
+
+      - name: territorial_authority_code
+        description: >
+          Official Stats NZ territorial authority code mapped
+          using standardised reference names.
+          Null when mapping is unsuccessful.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_territorial_authority')
+                field: territorial_authority_code
+
+
+  - name: stg_charging_stations
+    description: >
+      Current charging station records with JSON attributes
+      extracted into relational columns.
+
+    columns:
+      - name: station_id
+        data_tests:
+          - not_null
+          - unique
+
+      - name: territorial_authority_code
+        description: >
+          Official Stats NZ territorial authority code derived
+          using spatial matching.
+          Null when mapping is unsuccessful.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_territorial_authority')
+                field: territorial_authority_code
+
+
+  - name: stg_territorial_authority
+    description: >
+      Standardised Stats NZ territorial authority reference
+      data with geographical boundaries and official names.
+
+    columns:
+      - name: territorial_authority_code
+        description: Official territorial authority code.
+        data_tests:
+          - not_null
+          - unique
+
+      - name: territorial_authority_name
+        description: Official name including Māori macrons.
+        data_tests:
+          - not_null
+
+      - name: territorial_authority_name_ascii
+        description: ASCII reference name used for matching.
+        data_tests:
+          - not_null
+
+      - name: boundary_geography
+        description: >
+          Snowflake GEOGRAPHY representation of the
+          territorial authority boundary.
+        data_tests:
+          - not_null

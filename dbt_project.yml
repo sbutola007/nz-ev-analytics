@@ -1,0 +1,25 @@
+name: nz_ev_analytics
+version: '1.0.0'
+config-version: 2
+profile: default
+
+clean-targets: [target, dbt_packages]
+
+models:
+  nz_ev_analytics:
+    landing:
+      +materialized: copy_into
+
+    ods:
+      +schema: ODS
+      +materialized: table
+      +transient: false      
+
+    staging:
+      +materialized: view
+      +schema: STAGING
+
+    marts:
+      +schema: MARTS
+      +materialized: table
+      +transient: false

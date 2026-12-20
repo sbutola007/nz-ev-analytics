@@ -1,0 +1,92 @@
+version: 2
+
+models:
+
+  - name: raw_vehicles
+    description: >
+      Raw vehicle records ingested from S3 CSV files
+      using the metadata-driven ingestion framework.
+
+    columns:
+      - name: objectid
+        description: Source vehicle business identifier.
+
+      - name: attempt_id
+        description: Unique ingestion attempt identifier.
+
+      - name: file_key
+        description: Snowflake file content key identifying the file version.
+
+      - name: file_name
+        description: Original source delivery filename.
+
+      - name: file_row_number
+        description: Record position within the source file.
+
+      - name: loaded_at
+        description: Timestamp when the source file was scanned.
+
+  - name: raw_charging_stations
+    description: >
+      Raw charging station JSON records ingested from S3.
+
+    columns:
+      - name: payload
+        description: Original charging station JSON record.
+
+      - name: attempt_id
+        description: Unique ingestion attempt identifier.
+
+      - name: file_key
+        description: Snowflake file content key.
+
+      - name: file_name
+        description: Original source delivery filename.
+
+      - name: file_row_number
+        description: Record position within the source file.
+
+      - name: loaded_at
+        description: Timestamp when the source file was scanned.
+
+  - name: raw_territorial_authority
+    description: >
+      Raw annual territorial authority boundaries sourced
+      from Stats NZ in CSV format using WGS84 coordinates.
+
+    columns:
+      - name: wkt
+        description: Original geographical boundary in Well-Known Text format.
+
+      - name: ta2026_v1_00
+        description: Territorial authority business code.
+
+      - name: ta2026_v1_00_name
+        description: Official territorial authority name.
+
+      - name: ta2026_v1_00_name_ascii
+        description: ASCII version of the territorial authority name.
+
+      - name: land_area_sq_km
+        description: Source land area in square kilometres.
+
+      - name: area_sq_km
+        description: Source total area in square kilometres.
+
+      - name: shape_length
+        description: Boundary length supplied by the source.
+
+      - name: attempt_id
+        description: Unique ingestion attempt identifier.
+
+      - name: file_key
+        description: Snowflake file content key.
+
+      - name: file_name
+        description: Original source delivery filename.
+
+      - name: file_row_number
+        description: Record position within the source file.
+
+      - name: loaded_at
+        description: Timestamp when the source file was scanned.
