@@ -1,4 +1,3 @@
-
 {% macro ev_check_expected_deliveries() %}
 
     {% if execute %}
@@ -100,7 +99,7 @@
             {% endfor %}
 
 
-            {# 3. Audit missing deliveries #}
+            {# 3. Audit missing deliveries without duplicates #}
 
             {% if found | length == 0 %}
 
@@ -111,6 +110,7 @@
                     (
                         attempt_id,
                         source_name,
+                        file_name,
                         delivery_date,
                         started_at,
                         finished_at,
@@ -118,21 +118,39 @@
                         error_message
                     )
 
-                    VALUES
-                    (
+                    SELECT
                         '{{ invocation_id }}-{{ feed }}-missing',
                         '{{ feed }}',
+                        'EXPECTED_{{ feed }}_{{ stamp }}',
                         TO_DATE('{{ stamp }}', 'YYYYMMDD'),
                         CURRENT_TIMESTAMP(),
                         CURRENT_TIMESTAMP(),
                         'MISSING_FILE',
                         'Expected daily file not received'
+
+                    WHERE NOT EXISTS (
+
+                        SELECT 1
+
+                        FROM {{ db }}.AUDIT.INGESTION_AUDIT
+
+                        WHERE source_name = '{{ feed }}'
+                          AND delivery_date = TO_DATE(
+                              '{{ stamp }}', 'YYYYMMDD'
+                          )
+                          AND load_status = 'MISSING_FILE'
+
                     )
 
                 {% endset %}
 
                 {% do run_query(audit_sql) %}
                 {% do missing.append(feed) %}
+
+                {{ log(
+                    feed ~ ' | Expected daily file missing',
+                    info=true
+                ) }}
 
             {% else %}
 
