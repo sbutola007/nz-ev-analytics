@@ -1,5 +1,52 @@
-# you shouldn't commit these into source control
-# these are the default directory names, adjust/add to fit your needs
+
+# dbt generated files
 target/
 dbt_packages/
 logs/
+dbt_modules/
+.user.yml
+
+# dbt local connection configuration
+profiles.yml
+.dbt/
+
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+credentials.json
+secrets.json
+secrets.yml
+secrets.yaml
+.aws/
+
+# Private keys and certificates
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+
+# Python generated files
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# macOS generated files
+.DS_Store
+__MACOSX/
+
+# IDE and editor settings
+.vscode/
+.idea/
+*.swp
+
+# Tableau temporary and backup files
+*.twb~
+*.twbx~
+*.tmp
+
+# Private documentation
+private/
+EV_Interview_Notes*
